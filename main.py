@@ -1,353 +1,197 @@
 #!/usr/bin/env python3
 """
-INFINITE - an endless space built with characters.
+INFINITE - an endless journey through the void.
 
-Escalera ASCII infinita generada matematicamente (ray casting analitico sobre
-una escalera periodica) y dibujada solo con caracteres.
+Una pieza de ASCII art generativo: una escalera colosal suspendida en el vacio,
+una figura diminuta que la recorre y una puerta de luz al final.
+Todo (estrellas, planetas, escalones, figura, puerta) son caracteres.
 
     pip install -r requirements.txt
-    python main.py
-
-Controles
-    Raton X / Y   perspectiva (angulo / inclinacion)      Rueda   zoom
-    1 ascendente  2 descendente  3 isometrica               R       nueva composicion
-    ESPACIO pausa / reanuda      F pantalla completa        ESC     salir de pantalla completa
-    Flechas arriba/abajo: velocidad                         Q       salir
+    python main.py          (ESC o cerrar la ventana para salir)
 """
 import math
-import random
 import sys
 
 import numpy as np
 import pygame
 
 # --------------------------------------------------------------------------- #
-#  Constantes
+#  Parametros
 # --------------------------------------------------------------------------- #
-FPS = 60
-TARGET_ROWS = 58          # filas de caracteres que intenta mostrar el lienzo
-HEADER_H, FOOTER_H = 46, 38
-NL = 16                   # niveles de gris (0 = negro absoluto)
-LEVELS = [0] + [int(34 + (255 - 34) * i / (NL - 2)) for i in range(NL - 1)]
-EYE = 1.15                # altura de los ojos sobre la linea de pendiente
-
-CHARS = " .:-=+*#%@|/\\_!'`,;"
+FPS = 40
+ROWS = 76                     # filas de caracteres objetivo
+NL = 26                       # niveles de gris (0 = negro)
+LEVELS = [0] + [int(30 + (255 - 30) * (i / (NL - 2)) ** 1.05) for i in range(NL - 1)]
+RAMP = " .,:;-=+*xX#%@"       # densidad creciente
+CHARS = RAMP + "'`|_/\\!iINFTE"
 CI = {c: i for i, c in enumerate(CHARS)}
+RAMP_I = np.array([CI[c] for c in RAMP], dtype=np.int16)
+NR = len(RAMP)
+
+# escalera (unidades arbitrarias)
+S = dict(W=7.0, d=1.30, r=0.55, B=2.6, N=44)
+S["nc"] = S["N"] + 5
+ZW = (S["N"] + 4) * S["d"]            # plano del monolito
+YP = S["N"] * S["r"]                  # altura del rellano
+DW, DH = 2.7, 10.5                     # puerta (semi-ancho, alto total)
+WM, HM = DW + 1.2, DH + 1.0            # marco de piedra
+DOOR = np.array([0.0, YP + DH * 0.45, ZW])
+STEPS_FIG = (17.0, 38.0)               # peldanos que recorre la figura
+SUN = np.array([-0.35, 0.85, -0.25]); SUN /= np.linalg.norm(SUN)
 
 
-def ramp(s):
-    return np.array([CI[c] for c in s], dtype=np.int16)
-
-
-# superficies
-T_NONE, T_FT, T_FR, T_CT, T_CR, T_WL, T_WR, T_POST = range(8)
-LIGHT = np.array([0, 1.00, 0.72, 0.34, 0.34, 0.50, 0.38, 1.0], dtype=np.float32)
-RAMPS = {
-    T_FT: ramp(".:-=+"),       # peldanos (horizontal)
-    T_FR: ramp(".:!|#"),       # contrahuellas (vertical)
-    T_CT: ramp(".,'`:"),       # techo
-    T_CR: ramp(".,'`:"),
-    T_WL: ramp(".:;+*"),       # paredes
-    T_WR: ramp(".:;+*"),
-    T_POST: ramp(":+|#@"),     # barandillas / columnas
-}
-
-DEFAULT = dict(W=2.2, H=3.3, d=0.92, rmag=0.42, m=4, fog=15.0, win=1,
-               beams=True, roll=1, speed=1.5, cw=0.13)
-
-
-def make_comp(rng):
-    return dict(
-        W=rng.uniform(1.7, 3.0), H=rng.uniform(2.9, 4.3), d=rng.uniform(0.75, 1.15),
-        rmag=rng.uniform(0.30, 0.50), m=rng.choice([4, 5, 6]),
-        fog=rng.uniform(11.0, 19.0), win=rng.choice([0, 1, 1, 2, 3]),
-        beams=rng.random() < 0.75, roll=rng.choice([0, 0, 1, 1, 2]),
-        speed=rng.uniform(1.1, 2.0), cw=rng.uniform(0.08, 0.2))
+def ramp_idx(v):
+    return RAMP_I[np.clip((v * NR).astype(np.int16), 0, NR - 1)]
 
 
 # --------------------------------------------------------------------------- #
-#  Trazado de rayos: tunel con escalera (perspectiva)
+#  Ruido
 # --------------------------------------------------------------------------- #
-def trace_tunnel(o, D, c, r, tmax):
-    """Primer impacto de cada rayo con el tunel. Devuelve t, tipo, indice de peldano."""
+def hash01(a, b, seed=0):
+    a = np.asarray(a, np.int64); b = np.asarray(b, np.int64)
+    h = (a * 374761393 + b * 668265263 + seed * 2246822519) & 0xFFFFFFFF
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+    h ^= h >> 16
+    return (h & 0xFFFF).astype(np.float32) / 65535.0
+
+
+def vnoise(x, y, seed=0, period=None):
+    x0 = np.floor(x); y0 = np.floor(y)
+    fx = (x - x0).astype(np.float32); fy = (y - y0).astype(np.float32)
+    ix = x0.astype(np.int64); iy = y0.astype(np.int64)
+    jx = ix + 1
+    if period:
+        ix = ix % period; jx = jx % period
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy)
+    a = hash01(ix, iy, seed); b = hash01(jx, iy, seed)
+    c = hash01(ix, iy + 1, seed); d = hash01(jx, iy + 1, seed)
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+
+
+def fbm(x, y, seed=0, octaves=4, period=None):
+    tot = 0.0; amp = 0.5; f = 1.0
+    for o in range(octaves):
+        p = period * int(f) if period else None
+        tot = tot + amp * vnoise(x * f, y * f, seed + o * 17, p)
+        amp *= 0.5; f *= 2.0
+    return tot / (1 - 0.5 ** octaves) * 0.5 * 2 / 1.0 * 0.5 + 0.0
+
+
+def make_texture(kind, seed):
+    th, tw = 96, 192
+    lon = np.linspace(0, 8, tw, endpoint=False)[None, :] * np.ones((th, 1))
+    lat = np.linspace(-1, 1, th)[:, None] * np.ones((1, tw))
+    if kind == "gas":
+        w = fbm(lon * 0.7, lat * 2.0, seed, 4, period=6) * 2
+        v = 0.5 + 0.5 * np.sin(lat * 11.0 + w * 5.0) * 0.8 + (w - 0.5) * 0.4
+    else:
+        v = fbm(lon * 1.6, lat * 3.2, seed, 5, period=13) * 2.0
+        v = np.clip((v - 0.2) * 1.4, 0, 1)
+    return np.clip(v, 0, 1).astype(np.float32)
+
+
+# --------------------------------------------------------------------------- #
+#  Trazado de la escalera (rayos contra un macizo escalonado)
+# --------------------------------------------------------------------------- #
+def trace_stair(o, D):
+    """Primer impacto de cada rayo con la escalera + rellano. Devuelve t, cara, k.
+    caras: 1 huella (superior)  2 contrahuella  3 lateral  4 inferior"""
     ox, oy, oz = o
+    W, d, r, B, N, nc = S["W"], S["d"], S["r"], S["B"], S["N"], S["nc"]
+    zmax = nc * d
+    s = r / d
     dx, dy, dz = D[:, 0], D[:, 1], D[:, 2]
-    W, H, d = c["W"], c["H"], c["d"]
-    n = dx.shape[0]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        tw = np.where(np.abs(dx) > 1e-5, (np.sign(dx) * W - ox) / dx, 1e9).astype(np.float32)
-        invdy = np.where(np.abs(dy) > 1e-6, 1.0 / dy, 1e9).astype(np.float32)
-    t = np.minimum(tw, np.float32(tmax))
-    typ = np.where(tw < tmax, np.where(dx > 0, T_WR, T_WL), T_NONE).astype(np.int8)
-    kk = np.zeros(n, np.int32)
-    invdz = (1.0 / np.maximum(dz, 1e-3)).astype(np.float32)
-    k0 = int(math.floor(oz / d))
-    for i in range(int(tmax / d) + 4):
-        k = k0 + i
-        t0 = (k * d - oz) * invdz
-        if i and (t0 >= t).all():
-            break
-        te = np.maximum(t0, 0.0) if i == 0 else t0
-        t1 = t0 + d * invdz
-        ye = oy + dy * te
-        yx = oy + dy * t1
-        fk = k * r
-        ck = fk + H
-        # suelo: contrahuella y huella
-        if i:
-            m = (ye < fk) & (t0 < t)
-            t[m] = t0[m]; typ[m] = T_FR; kk[m] = k
-        th = (fk - oy) * invdy
-        m = (ye >= fk) & (yx < fk) & (th < t)
-        t[m] = th[m]; typ[m] = T_FT; kk[m] = k
-        # techo
-        if i:
-            m = (ye > ck) & (t0 < t)
-            t[m] = t0[m]; typ[m] = T_CR; kk[m] = k
-        th = (ck - oy) * invdy
-        m = (ye <= ck) & (yx > ck) & (th < t)
-        t[m] = th[m]; typ[m] = T_CT; kk[m] = k
-    return t, typ, kk
-
-
-def shade_tunnel(o, D, t, typ, kk, c, r):
-    """Textura (modulacion de luz), identificador de superficie y huecos."""
-    ox, oy, oz = o
-    W, H, d, m_ = c["W"], c["H"], c["d"], c["m"]
-    L = d * m_
-    half = L / 2.0
-    s = r / d
-    y = oy + D[:, 1] * t
-    z = oz + D[:, 2] * t
-    x = ox + D[:, 0] * t
-    tex = np.ones(t.shape, np.float32)
-    ids = typ.astype(np.int32) * 1_000_000 + kk
-    void = np.zeros(t.shape, bool)
-
-    # peldanos: carriles que convergen al punto de fuga
-    ft = typ == T_FT
-    if ft.any():
-        lane = np.floor((x[ft] + W) / (2 * W) * 5).astype(np.int32)
-        tex[ft] = np.where(lane % 2 == 0, 1.0, 0.72)
-
-    # techo: vigas cada media periodo
-    if c["beams"]:
-        ce = (typ == T_CT) | (typ == T_CR)
-        if ce.any():
-            # las contrahuellas caen justo en z = k*d: se desplaza un pelo para que el
-            # redondeo no alterne la viga (evita parpadeo)
-            u = ((z[ce] + 2e-3 * d) % half) / half
-            beam = u < c["cw"]
-            tex[ce] = np.where(beam, 2.2, 1.0)
-            ids[ce] += beam.astype(np.int32) * 500_000
-
-    # paredes: columnas, huecos, zocalo y cornisa
-    wall = (typ == T_WL) | (typ == T_WR)
-    if wall.any():
-        zw, yw = z[wall], y[wall]
-        u = (zw % half) / half
-        hp = np.floor(zw / half).astype(np.int32)
-        v = yw - s * zw + r / 2.0
-        cwid = c["cw"]
-        col = u < cwid
-        cls = np.zeros(zw.shape, np.int32)
-        tw_ = np.ones(zw.shape, np.float32)
-        base = (v < 0.38) | (v > H - 0.38)
-        cls[base] = 3; tw_[base] = 1.5
-        win = c["win"]
-        if win:
-            wf, vlo, vhi = {1: (0.62, 0.6, H - 0.75), 2: (0.16, 0.45, H - 0.45),
-                            3: (0.42, 1.0, H - 1.15)}[win]
-            ctr = (cwid + 1.0) / 2.0
-            op = (np.abs(u - ctr) < (1.0 - cwid) / 2.0 * wf) & (v > vlo) & (v < vhi)
-        else:
-            op = np.zeros(zw.shape, bool)
-        cls[col] = 1; tw_[col] = 1.9
-        cls[op & ~col] = 2
-        tex[wall] = tw_
-        ids[wall] = typ[wall].astype(np.int32) * 1_000_000 + hp * 8 + cls
-        vw = np.zeros(zw.shape, bool); vw[op & ~col] = True
-        void[wall] = vw
-    return tex, ids, void
-
-
-# --------------------------------------------------------------------------- #
-#  Trazado de rayos: escalera flotante (isometrica, proyeccion ortografica)
-# --------------------------------------------------------------------------- #
-def trace_iso(O, fwd, c, r, tmax):
-    ox, oy, oz = O[:, 0], O[:, 1], O[:, 2]
-    dx, dy, dz = fwd
-    W, d = c["W"], c["d"]
-    s = r / d
-    T = abs(r) + 0.22
-    n = ox.shape[0]
-    inv = [1.0 / v if abs(v) > 1e-6 else 1e9 for v in (dx, dy, dz)]
-    cc = r / 2.0 + T / 2.0
-    ts = (s * oz - cc - oy) / (dy - s * dz)
-    kc = np.floor((oz + dz * ts) / d).astype(np.int32)
+    n = dx.size
+    with np.errstate(all="ignore"):
+        ix = 1.0 / np.where(np.abs(dx) < 1e-6, 1e-6, dx)
+        t1 = (-W - ox) * ix; t2 = (W - ox) * ix
+        iz = 1.0 / np.maximum(dz, 1e-4)
+        iy = 1.0 / np.where(np.abs(dy) < 1e-6, 1e-6, dy)
+    tin = np.maximum(np.maximum(np.minimum(t1, t2), (0 - oz) * iz), 0)
+    tout = np.minimum(np.maximum(t1, t2), (zmax - oz) * iz)
+    ya = oy + dy * tin - s * (oz + dz * tin)
+    yb = oy + dy * tout - s * (oz + dz * tout)
+    lo_b, hi_b = -(B + 6 * r), 0.3
+    ok = (tin < tout) & ~(((ya > hi_b) & (yb > hi_b)) | ((ya < lo_b) & (yb < lo_b)))
+    idx = np.nonzero(ok)[0]
     best = np.full(n, 1e9, np.float32)
-    face = np.zeros(n, np.int8)       # 1=x 2=y 3=z
-    kind = np.zeros(n, np.int8)
-    kid = np.zeros(n, np.int32)
-
-    def axis(lo, hi, o, iv):
-        a = (lo - o) * iv
-        b = (hi - o) * iv
-        return np.minimum(a, b), np.maximum(a, b)
-
-    for j in range(-5, 6):
-        k = kc + j
-        kz = k * d
-        yb = k * r
-        boxes = (
-            (0, -W, W, yb - T, yb, kz, kz + d),
-            (1, W - 0.10, W, yb + 0.80, yb + 0.93, kz, kz + d),
-            (1, -W, -W + 0.10, yb + 0.80, yb + 0.93, kz, kz + d),
-            (2, W - 0.14, W, yb, yb + 0.9, kz, kz + 0.14),
-            (2, -W, -W + 0.14, yb, yb + 0.9, kz, kz + 0.14),
-        )
-        for kd, lx, hx, ly, hy, lz, hz in boxes:
-            tnx, tfx = axis(lx, hx, ox, inv[0])
-            tny, tfy = axis(ly, hy, oy, inv[1])
-            tnz, tfz = axis(lz, hz, oz, inv[2])
-            tn = np.maximum(np.maximum(tnx, tny), tnz)
-            tf = np.minimum(np.minimum(tfx, tfy), tfz)
-            m = (tn < tf) & (tn < best)
-            if not m.any():
-                continue
-            best[m] = tn[m]
-            fx = (tnx >= tny) & (tnx >= tnz)
-            fy = ~fx & (tny >= tnz)
-            f = np.where(fx, 1, np.where(fy, 2, 3)).astype(np.int8)
-            face[m] = f[m]; kind[m] = kd; kid[m] = k[m]
-    return best, face, kind, kid
-
-
-def shade_iso(best, face, kind, kid, fwd):
-    dx, dy, dz = fwd
-    tx = T_WR if dx < 0 else T_WL
-    ty = T_FT if dy < 0 else T_CT
-    tz = T_FR
-    lut = np.array([T_NONE, tx, ty, tz], dtype=np.int8)
-    typ = lut[face]
-    typ = np.where((kind > 0) & (face > 0), T_POST, typ).astype(np.int8)
-    ids = (face.astype(np.int32) * 10_000_000 + kind.astype(np.int32) * 1_000_000
-           + (kid + 2000))
-    ids[face == 0] = 0
-    tex = np.ones(best.shape, np.float32)
-    tex[kind > 0] = 0.9
-    return typ, ids, tex
-
-
-# --------------------------------------------------------------------------- #
-#  Composicion de caracteres
-# --------------------------------------------------------------------------- #
-def pick(rmp, val):
-    i = np.clip((val * len(rmp)).astype(np.int16), 0, len(rmp) - 1)
-    return rmp[i]
-
-
-def compose(typ, t, ids, tex, void, fog_len, shape, fade, t_off=0.0):
-    R, C = shape
-    fog = np.exp(-np.clip(t - t_off, 0, None) / fog_len).astype(np.float32)
-    solid = (typ != T_NONE)
-    val = LIGHT[typ] * tex * fog
-    ch = np.zeros(typ.shape, np.int16)
-    for T, rmp in RAMPS.items():
-        m = typ == T
-        if m.any():
-            ch[m] = pick(rmp, np.clip(val[m] * 0.85, 0, 0.999))
-    ch[val < 0.045] = 0
-    ch[void] = 0
-    bright = np.clip(val * 1.25, 0, 1) ** 0.75
-
-    # bordes: caracteres de linea donde cambia la superficie
-    I = ids.reshape(R, C)
-    E = np.zeros((R, C), bool); S = np.zeros((R, C), bool)
-    SE = np.zeros((R, C), bool); SW = np.zeros((R, C), bool)
-    E[:, :-1] = I[:, :-1] != I[:, 1:]
-    S[:-1, :] = I[:-1, :] != I[1:, :]
-    SE[:-1, :-1] = I[:-1, :-1] != I[1:, 1:]
-    SW[:-1, 1:] = I[:-1, 1:] != I[1:, :-1]
-    ech = np.zeros((R, C), np.int16)
-    ech[SW] = CI["/"]
-    ech[SE] = CI["\\"]
-    ech[S] = CI["_"]
-    ech[E] = CI["|"]
-    ech[E & S] = CI["+"]
-    ech[E & ~S & SW & ~SE] = CI["/"]
-    ech[E & ~S & SE & ~SW] = CI["\\"]
-    ech = ech.reshape(-1)
-    edge = (ech > 0) & solid & (fog > 0.11)
-    ch[edge] = ech[edge]
-    bright = np.where(edge, 0.55 + 0.45 * np.clip(fog * 1.3, 0, 1), bright)
-    far = solid & (ch == 0) & (fog > 0.06)
-    ch[far] = CI["."]
-    lv = np.clip((bright * fade * (NL - 1) + 0.5).astype(np.int16), 0, NL - 1)
-    lv[(ch > 0) & (lv < 1)] = 1
-    lv[ch == 0] = 0
-    return ch.reshape(R, C), lv.reshape(R, C)
+    face = np.zeros(n, np.int8)
+    kk = np.zeros(n, np.int32)
+    a_in, a_out, dya, iza, iya = tin[idx], tout[idx], dy[idx], iz[idx], iy[idx]
+    kst = np.clip(np.floor((oz + dz[idx] * a_in) / d), 0, nc - 1).astype(np.int32)
+    for i in range(nc + 2):
+        if idx.size == 0:
+            break
+        k = kst + i
+        t0 = (k * d - oz) * iza
+        t1_ = t0 + d * iza
+        ta = np.maximum(t0, a_in); tb = np.minimum(t1_, a_out)
+        alive = (ta < tb) & (k < nc)
+        hi = np.minimum(k, N) * r; lo = hi - B
+        ya = oy + dya * ta; yb = oy + dya * tb
+        inside = (ya <= hi) & (ya >= lo)
+        top = ~inside & (dya < 0) & (ya > hi) & (yb <= hi)
+        bot = ~inside & (dya > 0) & (ya < lo) & (yb >= lo)
+        hit = alive & (inside | top | bot)
+        if hit.any():
+            th = np.where(inside, ta, np.where(top, (hi - oy) * iya, (lo - oy) * iya))
+            f = np.where(inside, np.where(ta <= t0 + 1e-5, 2, 3), np.where(top, 1, 4))
+            gi = idx[hit]
+            best[gi] = th[hit]; face[gi] = f[hit]; kk[gi] = k[hit]
+        keep = alive & ~hit
+        if not keep.all():
+            idx, a_in, a_out, dya, iza, iya, kst = (idx[keep], a_in[keep], a_out[keep],
+                                                    dya[keep], iza[keep], iya[keep], kst[keep])
+    return best, face, kk
 
 
 # --------------------------------------------------------------------------- #
 #  Aplicacion
 # --------------------------------------------------------------------------- #
 class App:
-    MODE_NAMES = {1: "ASCENDENTE", 2: "DESCENDENTE", 3: "ISOMETRICA"}
-
-    def __init__(self):
+    def __init__(self, size=None):
+        try:                                   # nitidez en Windows con escalado
+            import ctypes
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
         pygame.init()
         pygame.display.set_caption("INFINITE")
-        self.win_size = (1280, 800)
-        self.fullscreen = False
-        self.screen = pygame.display.set_mode(self.win_size, pygame.RESIZABLE)
+        if size is None:
+            self.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            pygame.mouse.set_visible(False)
+        else:
+            self.screen = pygame.display.set_mode(size)
         self.clock = pygame.time.Clock()
-        self.rng = random.Random(7)
-        self.comp = dict(DEFAULT)
-        self.comp_n = 1
-        self.mode = 1
-        self.sgn = 1.0
-        self.r = self.sgn * self.comp["rmag"]
-        self.zs = 0.0
         self.time = 0.0
-        self.paused = False
-        self.speed_mul = 1.0
-        self.yaw = self.pitch = 0.0
-        self.cam_x = 0.0
-        self.zoom = 1.0
-        self.zoom_t = 1.0
-        self.fade = 0.0
-        self.fade_dir = 1
-        self.pending = None
+        self.rows = ROWS
         self.ms = 20.0
-        self.rows_target = TARGET_ROWS
-        self.mouse = (0.0, 0.0)
         self.layout()
 
-    # ----- distribucion / fuente
+    # ----- rejilla de caracteres
     def layout(self):
-        self.screen = pygame.display.get_surface()
         sw, sh = self.screen.get_size()
-        ch_px = (sh - HEADER_H - FOOTER_H) / self.rows_target
         names = "consolas,dejavusansmono,menlo,couriernew,liberationmono,monospace"
-        size = max(8, int(round(ch_px / 1.17)))
+        size = max(7, int(round(sh / self.rows / 1.17)))
         self.font = pygame.font.SysFont(names, size)
         self.cw, self.chh = self.font.size("M")[0], self.font.get_height()
-        self.C = max(20, sw // self.cw)
-        self.R = max(10, (sh - HEADER_H - FOOTER_H) // self.chh)
-        self.ox_px = (sw - self.C * self.cw) // 2
-        self.oy_px = HEADER_H + (sh - HEADER_H - FOOTER_H - self.R * self.chh) // 2
+        self.C, self.R = sw // self.cw, sh // self.chh
+        self.ox = (sw - self.C * self.cw) // 2
+        self.oy = (sh - self.R * self.chh) // 2
         self.build_atlas()
         self.surf8 = pygame.Surface((self.C * self.cw, self.R * self.chh), 0, 8)
         self.surf8.set_palette([(i, i, i) for i in range(256)])
-        cols = (np.arange(self.C) + 0.5 - self.C / 2.0) * self.cw
-        rows = (self.R / 2.0 - (np.arange(self.R) + 0.5)) * self.chh
-        px, py = np.meshgrid(cols, rows)
-        self.px = px.reshape(-1).astype(np.float32)
-        self.py = py.reshape(-1).astype(np.float32)
-        self.hc = self.R * self.chh
-        self.ui_small = pygame.font.SysFont(names, 13)
-        self.ui_title = pygame.font.SysFont(names, 22, bold=True)
+        self.H = self.R * self.chh
+        self.Wp = self.C * self.cw
+        cols = (np.arange(self.C) + 0.5) * self.cw
+        rows = (np.arange(self.R) + 0.5) * self.chh
+        X, Y = np.meshgrid(cols, rows)
+        self.X, self.Y = X.astype(np.float32), Y.astype(np.float32)
+        self.U = (self.X - self.Wp / 2) / self.H
+        self.V = (self.H / 2 - self.Y) / self.H
+        self.UV = (self.U.reshape(-1), self.V.reshape(-1))
+        self.f = 0.95 * min(self.H, self.Wp / 1.55)
+        self.build_world()
 
     def build_atlas(self):
         cw, ch = self.cw, self.chh
@@ -363,215 +207,364 @@ class App:
                 atlas[i, lv, :h, :w] = (a * LEVELS[lv]).astype(np.uint8)
         self.atlas = atlas
 
-    # ----- estado
-    def request(self, fn):
-        if self.pending is None:
-            self.pending = fn
-            self.fade_dir = -1
+    # ----- elementos fijos del mundo (estrellas, polvo, planetas)
+    def build_world(self):
+        R, C = self.R, self.C
+        rng = np.random.RandomState(11)
+        # polvo galactico: banda diagonal con estructura
+        cc, rr = np.meshgrid(np.arange(C), np.arange(R))
+        ax = (cc / C - 0.5) * (C * self.cw) / self.H
+        ay = (0.5 - rr / R)
+        dist = (ay + 0.55 * ax - 0.12)            # distancia a una diagonal suave
+        band = np.exp(-(dist / 0.20) ** 2)
+        nz = fbm(cc * 0.05, rr * 0.10, 3, 5)
+        dens = np.clip(band * (nz * 2.2 - 0.35), 0, 1)
+        self.dust_p = (dens * 0.11).astype(np.float32).reshape(-1)
+        self.dust_h = hash01(cc.reshape(-1), rr.reshape(-1), 5)
+        # estrellas
+        n = int(R * C * 0.11)
+        cand = rng.rand(n * 3, 2) * [C, R]
+        dn = fbm(cand[:, 0] * 0.03, cand[:, 1] * 0.06, 9, 3)
+        pick = rng.rand(n * 3) < (0.35 + 1.4 * dn)
+        pts = cand[pick][:n]
+        m = len(pts)
+        self.st_pos = pts.astype(np.float32)
+        self.st_b = np.clip(rng.lognormal(-1.55, 0.7, m), 0.10, 1.0).astype(np.float32)
+        self.st_ph = rng.rand(m).astype(np.float32) * 6.28
+        self.st_sp = (0.15 + rng.rand(m) * 0.5).astype(np.float32)
+        self.st_depth = (0.2 + 0.8 * self.st_b).astype(np.float32)
+        # planetas: (u, v, radio, tipo, albedo, tilt, anillo, lz)
+        a = self.Wp / self.H / 1.78
+        self.planets = [
+            dict(u=-0.74 * a, v=0.24, R=0.36, kind="gas", seed=2, alb=1.0, tilt=0.35, ring=False, lz=0.10, rot=0.018, par=0.3),
+            dict(u=0.62 * a, v=-0.22, R=0.115, kind="rock", seed=5, alb=0.9, tilt=-0.2, ring=False, lz=0.35, rot=0.03, par=0.5),
+            dict(u=-0.12 * a, v=0.40, R=0.045, kind="rock", seed=8, alb=0.85, tilt=0.5, ring=False, lz=-0.05, rot=0.05, par=0.4),
+            dict(u=0.80 * a, v=0.33, R=0.060, kind="gas", seed=4, alb=0.95, tilt=-0.5, ring=True, lz=0.25, rot=0.02, par=0.6),
+            dict(u=-0.42 * a, v=-0.34, R=0.026, kind="rock", seed=12, alb=0.8, tilt=0.0, ring=False, lz=0.20, rot=0.06, par=0.5),
+            dict(u=0.20 * a, v=-0.40, R=0.014, kind="rock", seed=15, alb=0.8, tilt=0.0, ring=False, lz=0.0, rot=0.06, par=0.7),
+        ]
+        for p in self.planets:
+            p["tex"] = make_texture(p["kind"], p["seed"])
+        self.title = "I N F I N I T E"
 
-    def set_mode(self, m):
-        def go():
-            self.mode = m
-            self.sgn = -1.0 if m == 2 else 1.0
-            self.r = self.sgn * self.comp["rmag"]
-        if m == self.mode:
-            return
-        if m != 3 and self.mode != 3:
-            self.mode = m
-            self.sgn = 1.0 if m == 1 else -1.0   # la escalera se transforma suavemente
-        else:
-            self.request(go)
-
-    def new_comp(self):
-        def go():
-            self.comp = make_comp(self.rng)
-            self.comp_n += 1
-            self.zs = 0.0
-            self.r = self.sgn * self.comp["rmag"]
-        self.request(go)
-
-    def toggle_fullscreen(self):
-        if not self.fullscreen:
-            self.win_size = self.screen.get_size()
-            size = pygame.display.get_desktop_sizes()[0]
-            pygame.display.set_mode(size, pygame.FULLSCREEN)
-            self.fullscreen = True
-        else:
-            pygame.display.set_mode(self.win_size, pygame.RESIZABLE)
-            self.fullscreen = False
-        self.rows_target = TARGET_ROWS
-        self.layout()
-
-    def events(self):
-        for e in pygame.event.get():
-            if e.type == pygame.QUIT:
-                return False
-            if e.type == pygame.VIDEORESIZE and not self.fullscreen:
-                self.layout()
-            elif e.type == pygame.MOUSEWHEEL:
-                self.zoom_t = min(3.0, max(0.5, self.zoom_t * (1.1 ** e.y)))
-            elif e.type == pygame.KEYDOWN:
-                k = e.key
-                if k == pygame.K_q:
-                    return False
-                elif k == pygame.K_SPACE:
-                    self.paused = not self.paused
-                elif k == pygame.K_r:
-                    self.new_comp()
-                elif k == pygame.K_1:
-                    self.set_mode(1)
-                elif k == pygame.K_2:
-                    self.set_mode(2)
-                elif k == pygame.K_3:
-                    self.set_mode(3)
-                elif k == pygame.K_f:
-                    self.toggle_fullscreen()
-                elif k == pygame.K_ESCAPE and self.fullscreen:
-                    self.toggle_fullscreen()
-                elif k == pygame.K_UP:
-                    self.speed_mul = min(4.0, self.speed_mul * 1.25)
-                elif k == pygame.K_DOWN:
-                    self.speed_mul = max(0.2, self.speed_mul / 1.25)
-        return True
-
-    def update(self, dt):
-        dt = min(dt, 0.05)
-        sw, sh = self.screen.get_size()
-        if pygame.mouse.get_focused():
-            mx, my = pygame.mouse.get_pos()
-            self.mouse = ((mx / sw - 0.5) * 2, (my / sh - 0.5) * 2)
-        else:
-            self.mouse = (0.0, 0.0)
-        self.time += dt
-        a = 1 - math.exp(-dt * 5.0)
-        c = self.comp
-        iso = self.mode == 3
-        mx, my = self.mouse
-        sway_x = 0.05 * math.sin(self.time * 0.31)
-        sway_y = 0.03 * math.sin(self.time * 0.23 + 1.0)
-        if iso:
-            ty, tp = mx * 0.6 + sway_x, my * 0.28 + sway_y
-        else:
-            ty, tp = mx * 0.5 + sway_x, -my * 0.32 + sway_y
-        self.yaw += (ty - self.yaw) * a
-        self.pitch += (tp - self.pitch) * a
-        self.cam_x += (mx * c["W"] * 0.22 - self.cam_x) * a
-        self.zoom += (self.zoom_t - self.zoom) * (1 - math.exp(-dt * 8))
-        self.r += (self.sgn * c["rmag"] - self.r) * (1 - math.exp(-dt * 3.0))
-        if not self.paused:
-            L = c["d"] * c["m"]
-            self.zs = (self.zs + c["speed"] * self.speed_mul * c["d"] * dt) % L
-        # fundido entre composiciones
-        if self.fade_dir < 0:
-            self.fade -= dt / 0.22
-            if self.fade <= 0:
-                self.fade = 0.0
-                if self.pending:
-                    self.pending()
-                    self.pending = None
-                self.fade_dir = 1
-        elif self.fade < 1.0:
-            self.fade = min(1.0, self.fade + dt / 0.35)
-
-    # ----- dibujo
-    def rays_persp(self):
-        c = self.comp
-        f = self.zoom * 0.8 * self.hc
-        d = np.stack([self.px / f, self.py / f, np.ones_like(self.px)], 1)
-        s = self.r / c["d"]
-        roll = {0: 0.0, 1: 0.09 * math.sin(self.time * 0.27), 2: self.time * 0.12}[c["roll"]]
-        pitch = math.atan(s) * 0.9 + self.pitch
-        cr, sr = math.cos(roll), math.sin(roll)
-        cp, sp = math.cos(pitch), math.sin(pitch)
-        cy, sy = math.cos(self.yaw), math.sin(self.yaw)
-        Rz = np.array([[cr, -sr, 0], [sr, cr, 0], [0, 0, 1]])
-        Rx = np.array([[1, 0, 0], [0, cp, sp], [0, -sp, cp]])
-        Ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
-        M = Ry @ Rx @ Rz
-        D = (d @ M.T).astype(np.float32)
-        D /= np.linalg.norm(D, axis=1, keepdims=True)
-        return D
-
-    def climb(self):
-        """Altura de la camara en peldanos: sube suavemente al pasar cada contrahuella
-        (periodica: al dar la vuelta de L a 0 la imagen es identica -> bucle sin costura)."""
-        q = self.zs / self.comp["d"]
-        k = math.floor(q)
-        u = min(1.0, (q - k) / 0.85)
-        return k - 1 + u * u * u * (u * (u * 6 - 15) + 10)
-
-    def render(self):
-        c, R_, C_ = self.comp, self.R, self.C
-        iso = self.mode == 3
-        r = self.r
-        d = c["d"]
-        if not iso:
-            D = self.rays_persp()
-            o = (self.cam_x, EYE + r * self.climb(), self.zs)
-            tmax = c["fog"] * 4.0
-            t, typ, kk = trace_tunnel(o, D, c, r, tmax)
-            tex, ids, void = shade_tunnel(o, D, t, typ, kk, c, r)
-            return compose(typ, t, ids, tex, void, c["fog"], (R_, C_), self.fade)
-        # isometrica
-        az = math.radians(42) + self.yaw
-        el = max(0.2, min(1.3, math.radians(33) + self.pitch))
-        fwd = np.array([-math.cos(el) * math.sin(az), -math.sin(el), math.cos(el) * math.cos(az)])
-        right = np.cross([0, 1, 0], fwd); right /= np.linalg.norm(right)
+    # ----- camara
+    def camera(self, t):
+        # plano alto y lateral: la escalera cruza el cuadro en diagonal hacia la puerta
+        tgt = np.array([0.0, 12 * S["r"], 14 * S["d"]])
+        base = np.array([19.3, 29.8, 8.1])
+        self.dolly = math.sin(2 * math.pi * t / 140.0)
+        cam = tgt + (base - tgt) * (0.64 + 0.03 * self.dolly)
+        cam = cam + np.array([0.25 * math.sin(t * 0.07), 0.15 * math.sin(t * 0.05 + 1), 0.0])
+        yaw = -0.44 + 0.010 * math.sin(t * 0.11)
+        pitch = -0.08 + 0.007 * math.sin(t * 0.083 + 1.0)
+        cp, sp, cy, sy = math.cos(pitch), math.sin(pitch), math.cos(yaw), math.sin(yaw)
+        fwd = np.array([sy * cp, sp, cy * cp])
+        right = np.array([cy, 0.0, -sy])
         up = np.cross(fwd, right)
-        scale = (13.0 / self.zoom) / self.hc
-        s = r / d
-        Cc = np.array([0.0, s * self.zs - r / 2.0, self.zs])
-        O = (Cc + right[None, :] * (self.px * scale)[:, None]
-             + up[None, :] * (self.py * scale)[:, None]).astype(np.float32)
-        best, face, kind, kid = trace_iso(O, tuple(fwd), c, r, 0)
-        typ, ids, tex = shade_iso(best, face, kind, kid, tuple(fwd))
-        void = np.zeros(best.shape, bool)
-        return compose(typ, best, ids, tex, void, c["fog"] * 0.7, (R_, C_), self.fade, t_off=-2.0)
+        return cam, fwd, right, up
 
-    def draw(self):
-        ch, lv = self.render()
+    def project(self, P, cam, fwd, right, up):
+        rel = P - cam
+        zc = rel @ fwd
+        return (self.f * (rel @ right) / zc / self.H, self.f * (rel @ up) / zc / self.H, zc)
+
+    # ----- composicion
+    def render(self, t, fade):
+        R, C = self.R, self.C
+        n = R * C
+        ch = np.zeros(n, np.int16)
+        val = np.zeros(n, np.float32)
+        cam, fwd, right, up = self.camera(t)
+        du, dv, _ = self.project(DOOR, cam, fwd, right, up)
+        sway = (self.dolly * 0.012, self.dolly * 0.004)
+
+        # 1) polvo estelar
+        dm = self.dust_h < self.dust_p
+        ch[dm] = CI["."]; val[dm] = 0.12 + 0.10 * self.dust_h[dm] / np.maximum(self.dust_p[dm], 1e-3)
+
+        # 2) estrellas (deriva casi imperceptible + parpadeo suave)
+        px = (self.st_pos[:, 0] + t * 0.012 * self.st_depth + sway[0] * self.st_depth * 40) % C
+        py = (self.st_pos[:, 1] + sway[1] * self.st_depth * 20) % R
+        si = (py.astype(np.int32) * C + px.astype(np.int32))
+        tw = 1.0 + 0.28 * np.sin(t * self.st_sp + self.st_ph)
+        sv = np.clip(self.st_b * tw, 0, 1)
+        sch = np.where(sv > 0.78, CI["*"], np.where(sv > 0.55, CI["+"],
+              np.where(sv > 0.34, CI[":"], CI["."])))
+        ch[si] = sch; val[si] = sv
+
+        # 3) planetas
+        for p in self.planets:
+            self.draw_planet(p, t, ch, val, du, dv, sway)
+
+        # 4) resplandor de la puerta (sobre el vacio)
+        flick = 0.93 + 0.045 * math.sin(t * 1.7) + 0.025 * math.sin(t * 4.3 + 1.0)
+        U, V = self.UV
+        rx, ry = U - du, V - dv
+        rd = np.sqrt(rx * rx + ry * ry)
+        ang = np.arctan2(ry, rx)
+        rays = 1.0 + 0.30 * np.sin(ang * 9 + 0.6 * np.sin(t * 0.05) + t * 0.01) * np.exp(-rd * 2.5)
+        halo = (0.95 * np.exp(-rd / 0.07) + 0.55 * np.exp(-rd / 0.22) + 0.10 * np.exp(-rd / 0.45)) * rays * flick
+        jit = (hash01(np.arange(n) % C, np.arange(n) // C, 21) - 0.5) * 0.10
+        hv = np.clip(halo + jit * (halo > 0.03), 0, 1)
+        m = (hv > 0.045) & (hv > val * 0.9)
+        ch[m] = ramp_idx(np.clip(hv[m], 0, 0.999)); val[m] = hv[m]
+
+        # 5) escalera + monolito + puerta
+        self.draw_stair(t, cam, fwd, right, up, ch, val, halo, flick)
+
+        # 6) figura humana
+        self.draw_figure(t, cam, fwd, right, up, ch, val)
+
+        # 7) titulo discretisimo (solo al inicio)
+        ta = min(1.0, max(0.0, (t - 1.2) / 1.5)) * min(1.0, max(0.0, (8.5 - t) / 2.0))
+        if ta > 0 and self.R > 12:
+            r0 = self.R - 3
+            c0 = (self.C - len(self.title)) // 2
+            for i, chr_ in enumerate(self.title):
+                if chr_ != " ":
+                    j = r0 * C + c0 + i
+                    ch[j] = CI[chr_]; val[j] = 0.30 * ta
+
+        lv = np.clip((np.clip(val * fade, 0, 1) ** 0.85 * (NL - 1) + 0.5).astype(np.int16), 0, NL - 1)
+        lv[(ch > 0) & (lv < 1) & (val > 0.02)] = 1
+        lv[ch == 0] = 0
+        return ch.reshape(R, C), lv.reshape(R, C)
+
+    def draw_planet(self, p, t, ch, val, du, dv, sway):
+        R, C, H, Wp = self.R, self.C, self.H, self.Wp
+        cu = p["u"] + sway[0] * p["par"] * 3 + 0.004 * math.sin(t * 0.03 + p["seed"])
+        cv = p["v"] + sway[1] * p["par"] * 3 + 0.003 * math.cos(t * 0.027 + p["seed"])
+        Rr = p["R"]
+        ext = Rr * (2.4 if p["ring"] else 1.12)
+        c0 = max(0, int(((cu - ext) * H + Wp / 2) / self.cw)); c1 = min(C, int(((cu + ext) * H + Wp / 2) / self.cw) + 2)
+        r0 = max(0, int((H / 2 - (cv + ext) * H) / self.chh)); r1 = min(R, int((H / 2 - (cv - ext) * H) / self.chh) + 2)
+        if c0 >= c1 or r0 >= r1:
+            return
+        sl = (slice(r0, r1), slice(c0, c1))
+        u = self.U[sl]; v = self.V[sl]
+        dxn = (u - cu) / Rr; dyn = (v - cv) / Rr
+        rho2 = dxn * dxn + dyn * dyn
+        # luz: procede de la direccion de la puerta
+        ldx, ldy = du - cu, dv - cv
+        ln = math.hypot(ldx, ldy) + 1e-6
+        lz = p["lz"]; k = math.sqrt(max(0.0, 1 - lz * lz))
+        L = (ldx / ln * k, ldy / ln * k, lz)
+        out_ch = np.zeros(rho2.shape, np.int16); out_v = np.zeros(rho2.shape, np.float32)
+        inside = rho2 < 1.0
+        nz = np.sqrt(np.clip(1 - rho2, 0, 1))
+        I = np.clip((dxn * L[0] + dyn * L[1] + nz * L[2] + 0.08) / 1.08, 0, 1)
+        ca, sa = math.cos(p["tilt"]), math.sin(p["tilt"])
+        nxr = dxn * ca + dyn * sa; nyr = -dxn * sa + dyn * ca
+        lon = np.arctan2(nxr, nz) + t * p["rot"]
+        lat = np.arcsin(np.clip(nyr, -1, 1))
+        tex = p["tex"]; th, tw = tex.shape
+        ti = ((lat / math.pi + 0.5) * (th - 1)).astype(np.int32).clip(0, th - 1)
+        tj = ((lon / (2 * math.pi)) * tw).astype(np.int32) % tw
+        tv = tex[ti, tj]
+        b = p["alb"] * (I ** 0.85) * (0.50 + 0.85 * tv) + 0.022
+        b += (1 - nz) ** 3 * I * 0.28
+        b = np.clip(b, 0, 1)
+        out_v[inside] = b[inside]
+        # atmosfera: borde fino y brillante en el lado iluminado
+        rho = np.sqrt(rho2)
+        rim = (rho >= 1.0) & (rho < 1.07)
+        lit_edge = np.clip((dxn * L[0] + dyn * L[1]) / np.maximum(rho, 1e-3), 0, 1) ** 1.5
+        rv = 0.55 * lit_edge * (1 - (rho - 1.0) / 0.07)
+        rm = rim & (rv > 0.12)
+        out_v[rm] = rv[rm]
+        solid = inside | rm
+        if p["ring"]:
+            q = 0.30
+            cr, sr = math.cos(-0.42), math.sin(-0.42)
+            xr = dxn * cr + dyn * sr; yr = -dxn * sr + dyn * cr
+            e = np.sqrt(xr * xr + (yr / q) ** 2)
+            rg = (e > 1.35) & (e < 2.15) & ~((e > 1.78) & (e < 1.86))
+            band = 0.45 + 0.35 * np.sin(e * 41.0) * 0.5 + 0.25 * np.sin(e * 17.0 + 1.0)
+            rvv = np.clip(band * (0.55 + 0.5 * np.clip(xr * L[0] * 0.3 + 0.7, 0, 1)), 0, 1) * 0.95
+            front = rg & (yr < 0)
+            back = rg & (yr >= 0) & ~inside
+            m = back
+            out_v[m] = rvv[m]
+            m = front
+            out_v[m] = rvv[m]
+            solid = solid | rg
+        out_ch[solid] = ramp_idx(np.clip(out_v[solid], 0, 0.999))
+        # la parte oscura del planeta oculta las estrellas pero deja un tenue grano
+        dark = inside & (out_v < 0.045)
+        grain = hash01(np.arange(rho2.size).reshape(rho2.shape) % 97, r0 + np.arange(rho2.size).reshape(rho2.shape) // 97, 33)
+        out_ch[dark & (grain < 0.12)] = CI["."]; out_v[dark & (grain < 0.12)] = 0.10
+        ch_s = ch.reshape(R, C)[sl]; val_s = val.reshape(R, C)[sl]
+        ch_s[solid] = out_ch[solid]; val_s[solid] = out_v[solid]
+        ch_s[dark] = np.where(grain[dark] < 0.12, CI["."], 0); val_s[dark] = np.where(grain[dark] < 0.12, 0.10, 0)
+
+    def draw_stair(self, t, cam, fwd, right, up, ch, val, halo, flick):
+        f = self.f
+        U, V = self.UV
+        Dc = np.stack([U * self.H / f, V * self.H / f, np.ones_like(U)], 1)
+        D = (Dc[:, 0:1] * right[None, :] + Dc[:, 1:2] * up[None, :] + Dc[:, 2:3] * fwd[None, :]).astype(np.float32)
+        D /= np.linalg.norm(D, axis=1, keepdims=True)
+        o = (float(cam[0]), float(cam[1]), float(cam[2]))
+        best, face, kk = trace_stair(o, D)
+        d, r, N = S["d"], S["r"], S["N"]
+        # monolito con la puerta
+        with np.errstate(all="ignore"):
+            tw_ = (ZW - o[2]) / np.maximum(D[:, 2], 1e-4)
+        xw = o[0] + D[:, 0] * tw_; yw = o[1] + D[:, 1] * tw_
+        wall = (tw_ < best) & (np.abs(xw) < WM) & (yw > YP) & (yw < YP + HM) & (D[:, 2] > 1e-4)
+        face = np.where(wall, 5, face).astype(np.int8)
+        best = np.where(wall, tw_, best)
+        hit = face > 0
+        if not hit.any():
+            return
+        t_ = best
+        x = o[0] + D[:, 0] * t_; y = o[1] + D[:, 1] * t_; z = o[2] + D[:, 2] * t_
+        gx, gy, gz = np.floor(x * 3.0), np.floor(y * 3.0), np.floor(z * 3.0)
+        grain = 0.94 + 0.12 * hash01(gx * 7 + gz, gy * 5 + gz * 3, 77)
+        fog = np.exp(-t_ / 120.0)
+        base = np.array([0, 0.58, 0.17, 0.10, 0.02, 0.0], np.float32)[face]
+        u = (z % d) / d
+        cell = np.clip(base * grain, 0, 1)
+        # huellas: degradado y filo luminoso en el borde delantero (nosing)
+        top = face == 1
+        cell = np.where(top, cell * (1.05 - 0.35 * u) + np.where(u < 0.10, 0.38, 0.0), cell)
+        # laterales: estratos horizontales
+        side = face == 3
+        strata = (np.mod(y, r) < 0.07)
+        cell = np.where(side & strata, cell + 0.07, cell)
+        hi_k = np.minimum(kk, N) * r
+        rimtop = side & ((hi_k - y) < 0.13) & ((hi_k - y) > -0.05)
+        cell = np.where(rimtop, cell + 0.55, cell)
+        # iluminacion de la puerta sobre la arquitectura
+        dd = np.sqrt((x - DOOR[0]) ** 2 + (y - DOOR[1]) ** 2 + (z - DOOR[2]) ** 2)
+        facing = np.array([0, 0.95, 0.0, 0.16, 0.0, 0.10], np.float32)[face]
+        cell = cell + 1.45 * flick * facing / (1.0 + (dd / 17.0) ** 2)
+        # filtro de distancia: evita el moire de los escalones lejanos
+        a = np.clip((t_ - 38.0) / 45.0, 0, 1)
+        cell = cell * (1 - a) + a * np.where((face == 1) | (face == 2), 0.5 * (cell + 0.12), cell)
+        v = np.clip(cell * (0.35 + 0.65 * fog) + halo * 0.12 * ((face == 1) | (face == 3)), 0, 1)
+        c = ramp_idx(np.clip(v, 0, 0.999))
+        # contrahuellas: trazo vertical
+        riser = face == 2
+        c = np.where(riser & (v > 0.05) & (v < 0.55), CI["|"], c)
+        c = np.where(riser & (v <= 0.05), 0, c)
+        c = np.where(side & ~strata & ~rimtop & (v < 0.04), 0, c)
+        c = np.where(side & strata & (v > 0.04), CI["-"], c)
+        c = np.where(rimtop, CI["_"], c)
+        # monolito: grietas verticales tenues y borde iluminado
+        wl = face == 5
+        if wl.any():
+            rim = np.minimum(np.minimum(WM - np.abs(xw), np.abs(xw) * 0 + 99), np.minimum(YP + HM - yw, yw - YP))
+            edge = wl & (rim < 0.45)
+            vw = 0.035 + 0.10 * (hash01(np.floor(xw * 1.5), np.zeros_like(xw), 4) > 0.8) + np.where(edge, 0.28 * halo * 2, 0)
+            v = np.where(wl, np.clip(vw + halo * 0.25, 0, 1), v)
+            c = np.where(wl, ramp_idx(np.clip(v, 0, 0.999)), c)
+            # puerta: arco luminoso
+            ax = np.abs(xw)
+            ycen = YP + (DH - DW)
+            inside = (ax < DW) & (yw > YP) & ((yw < ycen) | (ax ** 2 + (yw - ycen) ** 2 < DW ** 2))
+            out_d = np.maximum(ax - DW, np.maximum(YP - yw, 0)) + 0 * ax
+            ring = wl & ~inside & (np.sqrt(np.maximum(ax - DW, 0) ** 2 + np.maximum(yw - ycen, 0) ** 2) < 0.55) & (yw > YP) & (ax < DW + 0.55) & ((yw < ycen) | (ax ** 2 + (yw - ycen) ** 2 < (DW + 0.55) ** 2))
+            dm = wl & inside
+            core = 1.0 - 0.14 * np.clip(np.sqrt(np.maximum(0, (ax / DW) ** 2)), 0, 1) ** 3
+            vdoor = np.clip(core * flick, 0, 1)
+            v = np.where(dm, vdoor, np.where(ring, 0.85 * flick, v))
+            c = np.where(dm, np.where(vdoor > 0.80, CI["@"], CI["%"]), np.where(ring, CI["#"], c))
+        m = hit
+        ch[m] = c[m]; val[m] = v[m]
+
+    def draw_figure(self, t, cam, fwd, right, up, ch, val):
+        d, r = S["d"], S["r"]
+        T = 52.0                              # duracion del ciclo
+        p = t % T
+        z0, z1 = STEPS_FIG[0] * d, STEPS_FIG[1] * d
+        walk = 33.0
+        zf = z0 + (z1 - z0) * min(1.0, p / walk)
+        alpha = min(1.0, p / 2.5) * min(1.0, max(0.0, (walk + 3.0 - p) / 4.0))
+        if alpha <= 0:
+            return
+        q = zf / d; k = math.floor(q); w = 0.6
+        uu = min(1.0, (q - k) / w); sm = uu ** 3 * (uu * (uu * 6 - 15) + 10)
+        yb = r * (k - 1 + sm)
+        xf = -0.8
+        foot = np.array([xf, yb, zf]); head = np.array([xf, yb + 1.9, zf])
+        u0, v0, zc = self.project(foot, cam, fwd, right, up)
+        u1, v1, _ = self.project(head, cam, fwd, right, up)
+        X0 = u0 * self.H + self.Wp / 2; Y0 = self.H / 2 - v0 * self.H
+        h = (Y0 - (self.H / 2 - v1 * self.H))
+        if h < 8:
+            return
+        phi = math.pi * q                      # un paso por peldano
+        bob = 0.012 * abs(math.sin(phi))
+        parts = []
+
+        def cap(a, b_, rad):
+            parts.append((a, b_, rad))
+        cap((0.0, 0.915 + bob), (0.0, 0.915 + bob), 0.058)                   # cabeza
+        cap((0.0, 0.835 + bob), (0.0, 0.565 + bob), 0.072)                   # torso
+        for sgn in (-1, 1):
+            ps = phi + (0 if sgn > 0 else math.pi)
+            lift = max(0.0, math.sin(ps + 1.2))
+            fx = sgn * 0.045 + 0.045 * math.sin(ps)
+            fy = 0.02 + 0.11 * lift
+            hip = (sgn * 0.035, 0.55 + bob)
+            knee = ((hip[0] + fx) / 2 + sgn * 0.01, (hip[1] + fy) / 2 + 0.03 * lift)
+            cap(hip, knee, 0.042); cap(knee, (fx, fy), 0.036)                # pierna
+            hand = (sgn * 0.105 - 0.035 * math.sin(ps) * 0.6, 0.56 + 0.03 * math.cos(ps))
+            cap((sgn * 0.085, 0.80 + bob), hand, 0.030)                      # brazo
+        half = 0.32 * h
+        c0 = max(0, int((X0 - half) / self.cw)); c1 = min(self.C, int((X0 + half) / self.cw) + 2)
+        r0 = max(0, int((Y0 - h * 1.08) / self.chh)); r1 = min(self.R, int((Y0 + h * 0.08) / self.chh) + 2)
+        if c0 >= c1 or r0 >= r1:
+            return
+        sl = (slice(r0, r1), slice(c0, c1))
+        px = (self.X[sl] - X0) / h; py = (Y0 - self.Y[sl]) / h
+        sd = np.full(px.shape, 9.0, np.float32)
+        for a, b_, rad in parts:
+            ax_, ay_ = a; bx_, by_ = b_
+            pax, pay = px - ax_, py - ay_
+            bax, bay = bx_ - ax_, by_ - ay_
+            hh = np.clip((pax * bax + pay * bay) / max(bax * bax + bay * bay, 1e-6), 0, 1)
+            dist = np.hypot(pax - bax * hh, pay - bay * hh) - rad
+            sd = np.minimum(sd, dist)
+        sdp = sd * h
+        unit = self.chh * 0.62
+        cov = np.clip(0.5 - sdp / unit, 0, 1)
+        ch_s = ch.reshape(self.R, self.C)[sl]; val_s = val.reshape(self.R, self.C)[sl]
+        clear = sdp < 1.1 * self.chh
+        val_s[clear] *= (1 - alpha * 0.85)
+        ch_s[clear & (val_s < 0.04)] = 0
+        body = cov > 0.12
+        fc = np.where(cov > 0.75, CI["@"], np.where(cov > 0.55, CI["#"], np.where(cov > 0.35, CI["*"],
+             np.where(cov > 0.2, CI["+"], CI[":"]))))
+        ch_s[body] = fc[body]; val_s[body] = (0.55 + 0.45 * cov[body]) * alpha
+
+    # ----- bucle
+    def draw(self, t, fade):
+        ch, lv = self.render(t, fade)
         g = self.atlas[ch, lv]
         img = g.transpose(0, 2, 1, 3).reshape(self.R * self.chh, self.C * self.cw)
         pygame.surfarray.blit_array(self.surf8, np.ascontiguousarray(img.T))
         self.screen.fill((0, 0, 0))
-        self.screen.blit(self.surf8, (self.ox_px, self.oy_px))
-        self.draw_ui()
+        self.screen.blit(self.surf8, (self.ox, self.oy))
         pygame.display.flip()
-
-    def draw_ui(self):
-        sw, sh = self.screen.get_size()
-        title = self.ui_title.render("I N F I N I T E", True, (255, 255, 255))
-        self.screen.blit(title, ((sw - title.get_width()) // 2, 10))
-        left = self.ui_small.render(f"{self.MODE_NAMES[self.mode]}  /  COMP {self.comp_n:02d}",
-                                    True, (110, 110, 110))
-        self.screen.blit(left, (16, 16))
-        state = "PAUSA" if self.paused else f"x{self.speed_mul:.2f}"
-        right = self.ui_small.render(state, True, (110, 110, 110))
-        self.screen.blit(right, (sw - right.get_width() - 16, 16))
-        full = ("1 ASC   2 DESC   3 ISO   R NUEVA   ESPACIO PAUSA   F PANTALLA COMPLETA   "
-                "FLECHAS VELOCIDAD   RATON PERSPECTIVA   RUEDA ZOOM")
-        short = "1 ASC  2 DESC  3 ISO  R NUEVA  ESPACIO PAUSA  F PANTALLA  RATON + RUEDA"
-        txt = full if self.ui_small.size(full)[0] < sw - 32 else short
-        foot = self.ui_small.render(txt, True, (96, 96, 96))
-        self.screen.blit(foot, ((sw - foot.get_width()) // 2, sh - FOOTER_H + 10))
-
-    def govern(self, ms):
-        """Si el equipo va justo, reduce la resolucion de caracteres automaticamente."""
-        self.ms += (ms - self.ms) * 0.05
-        if self.ms > 40 and self.rows_target > 30:
-            self.rows_target -= 4
-            self.ms = 20.0
-            self.layout()
 
     def run(self):
         running = True
         while running:
             dt = self.clock.tick(FPS) / 1000.0
-            running = self.events()
-            self.update(dt)
+            for e in pygame.event.get():
+                if e.type == pygame.QUIT or (e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE):
+                    running = False
+            self.time += min(dt, 0.1)
+            fade = min(1.0, self.time / 3.0)
             t0 = pygame.time.get_ticks()
-            self.draw()
-            self.govern(pygame.time.get_ticks() - t0)
+            self.draw(self.time, fade)
+            ms = pygame.time.get_ticks() - t0
+            self.ms += (ms - self.ms) * 0.05
+            if self.ms > 42 and self.rows > 44:      # equipo justo: menos caracteres
+                self.rows -= 6
+                self.ms = 20.0
+                self.layout()
         pygame.quit()
 
 
