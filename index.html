@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>INFINITE</title>
+  <meta name="description" content="INFINITE — una escalera colosal suspendida en el vacío, hecha solo de caracteres. Una pieza de arte generativo.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <main>
+    <h1 class="sr-only">INFINITE</h1>
+    <p class="sr-only">Pieza de arte generativo en caracteres ASCII: una escalera colosal suspendida en el vacío entre estrellas y planetas, una figura diminuta que la sube y una puerta de luz al final.</p>
+    <figure class="stage">
+      <canvas id="stage" role="img" aria-label="Una escalera infinita suspendida en el espacio conduce a una puerta de luz; una pequeña figura camina sobre ella."></canvas>
+    </figure>
+    <noscript><p class="nojs">INFINITE necesita JavaScript para dibujar la pieza.</p></noscript>
+  </main>
+  <div class="veil" aria-hidden="true"></div>
+
+  <script src="js/vendor/anime.umd.min.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/noise.js"></script>
+  <script src="js/state.js"></script>
+  <script src="js/scene.js"></script>
+  <script src="js/particles.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/timeline.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+/* INFINITE — la página es solo el lienzo. Sin controles ni paneles. */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden; }
+body { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; -webkit-font-smoothing: antialiased; }
+main { position: fixed; inset: 0; }
+.stage { margin: 0; position: absolute; inset: 0; }
+#stage { display: block; width: 100%; height: 100%; background: #000; }
+
+/* viñeta + grano de película: capas de composición (no interactivas) */
+.veil { position: fixed; inset: 0; pointer-events: none; }
+.veil::before {
+  content: ""; position: absolute; inset: 0;
+  background: radial-gradient(120% 95% at 50% 46%, transparent 52%, rgba(0, 0, 0, .55) 100%);
+}
+.veil::after {
+  content: ""; position: absolute; inset: -80px;
+  background-image: var(--grain); background-size: 160px 160px;
+  opacity: .055; mix-blend-mode: overlay;
+  animation: grain 1.1s steps(6) infinite;
+}
+@keyframes grain {
+  0% { transform: translate(0, 0); } 17% { transform: translate(-34px, 21px); } 33% { transform: translate(28px, -40px); }
+  50% { transform: translate(-52px, -18px); } 67% { transform: translate(40px, 36px); } 83% { transform: translate(-12px, 50px); } 100% { transform: translate(0, 0); }
+}
+@media (prefers-reduced-motion: reduce) { .veil::after { animation: none; } }
+
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.nojs { position: absolute; inset: auto 0 40% 0; text-align: center; color: #888; font-size: 14px; }
