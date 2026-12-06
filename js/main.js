@@ -55,7 +55,7 @@
       if (S.time > 3 && raw < 250) {
         ema += (raw - ema) * 0.04;
         slowFor = ema > 27 ? slowFor + dt : Math.max(0, slowFor - dt);
-        if (slowFor > 2.5 && INF.quality.level < 5) { INF.quality.set(INF.quality.level + 1); slowFor = 0; ema = 16.7; if (INF.quality.level >= 2) rebuild(false); }
+        if (slowFor > 2.5 && INF.quality.level < 2) { INF.quality.set(INF.quality.level + 1); slowFor = 0; ema = 16.7; if (INF.quality.level >= 2) rebuild(false); }
       }
       A.engine.update(now);
       INF.particles.update(P, dt, S.time, S);

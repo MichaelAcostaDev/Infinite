@@ -74,6 +74,8 @@
       ctx.drawImage(atlas, chIdx * sw, l * sh, sw, sh, Math.round(x * dpr) / dpr, Math.round(y * dpr) / dpr, dw, dh);
     }
 
+    const glyphRenderer = { glyph };
+
     // ------------------------------------------------------------------
     //  Efectos por celda (variables de módulo para evitar objetos temporales)
     // ------------------------------------------------------------------
@@ -141,26 +143,29 @@
 
       // parallax por capas: desplazamiento (px) y escala alrededor del centro
       const cx0 = W / 2, cy0 = H / 2;
-      const layer = (d) => ({ ox: -px * d * 20 + br * d * 3, oy: -py * d * 12 + br * d * 1.5, s: 1 + br * 0.004 * d });
-      const Lst = layer(1.0), Lfld = layer(0.35);
-      const Fx = Lfld.ox, Fy = Lfld.oy;
+      const LstOx = -px * 20 + br * 3, LstOy = -py * 12 + br * 1.5, LstS = 1 + br * 0.004;
+      const LfldOx = -px * 0.35 * 20 + br * 0.35 * 3;
+      const LfldOy = -py * 0.35 * 12 + br * 0.35 * 1.5;
+      const Fx = LfldOx, Fy = LfldOy;
 
       // 1) campo de puntos ondulante
       PT.drawField(ctx, sc, S, t, Fx, Fy);
       // 2) estrellas lejanas
-      PT.draw({ glyph }, ctx, P, S, sc, t, 0, -px * 6, -py * 4);
+      PT.draw(glyphRenderer, ctx, P, S, sc, t, 0, -px * 6, -py * 4);
 
       // 3) polvo estelar
       const dust = sc.dust, dv = S.sky.dust;
       if (dv > 0.002) {
-        const Ld = layer(0.45);
+        const LdOx = -px * 0.45 * 20 + br * 0.45 * 3;
+        const LdOy = -py * 0.45 * 12 + br * 0.45 * 1.5;
+        const LdS = 1 + br * 0.004 * 0.45;
         for (let i = 0; i < dust.n; i++) {
           const x0 = dust.x[i], y0 = dust.y[i];
           const f = clamp(dv * 1.6 - dust.rnd[i] * 0.6, 0, 1);
           if (f <= 0) continue;
           const v = dust.val[i] * (0.8 + 0.4 * Math.sin(t * 0.6 + dust.rnd[i] * 6.28)) * f * master;
           if (v < 0.04) continue;
-          const x = cx0 + (x0 - cx0) * Ld.s + Ld.ox, y = cy0 + (y0 - cy0) * Ld.s + Ld.oy;
+          const x = cx0 + (x0 - cx0) * LdS + LdOx, y = cy0 + (y0 - cy0) * LdS + LdOy;
           glyph(CI['.'], v, x, y);
         }
       }
@@ -177,7 +182,7 @@
           fx(x0, y0, halo.rnd[i], halo.rnd[i] * 7.3 % 1, S.tiles[halo.tile[i]].p, rd);
           v = (v + FX_B) * FX_F * master;
           if (v < 0.045) continue;
-          const x = cx0 + (x0 - cx0) * Lst.s + Lst.ox + FX_X, y = cy0 + (y0 - cy0) * Lst.s + Lst.oy + FX_Y;
+          const x = cx0 + (x0 - cx0) * LstS + LstOx + FX_X, y = cy0 + (y0 - cy0) * LstS + LstOy + FX_Y;
           glyph(RC[(clamp(v, 0, 0.999) * 1024) | 0], v, x, y);
         }
       }
@@ -187,7 +192,10 @@
       for (let pi = 0; pi < planets.length; pi++) {
         const p = planets[pi], pf = S.planets[pi].p;
         if (pf <= 0.002) continue;
-        const Lp = layer(0.45 + p.par * 0.7);
+        const par = 0.45 + p.par * 0.7;
+        const LpOx = -px * par * 20 + br * par * 3;
+        const LpOy = -py * par * 12 + br * par * 1.5;
+        const LpS = 1 + br * 0.004 * par;
         const { c0, r0, w, h } = p.box;
         const ease = 1 - Math.pow(1 - pf, 3);
         for (let j = 0; j < h; j++) {
@@ -197,13 +205,12 @@
             const x0 = ox + (c0 + i) * cw, y0 = oy + (r0 + j) * ch;
             if (sc.stairMask[(r0 + j) * C + c0 + i]) continue;
             // aparición: los caracteres emergen desde el centro del planeta (barrido radial)
-            const rr = Math.hypot((c0 + i) * cw - (p.u * sc.Hp + sc.Wp / 2), (r0 + j) * ch - (sc.Hp / 2 - p.v * sc.Hp));
-            const reach = clamp((ease * 1.25 - rr / (p.R * sc.Hp * 1.15)) * 3, 0, 1);
+            const reach = clamp((ease * 1.25 - p.radial[o]) * 3, 0, 1);
             if (reach <= 0) continue;
             fx(x0, y0, p.grain[o], p.grain[o] * 5.1 % 1, 1, 0.9);
             let v = (val + FX_B * 0.6) * reach * master;
             if (v < 0.04) continue;
-            const x = cx0 + (x0 - cx0) * Lp.s + Lp.ox + FX_X * 0.5, y = cy0 + (y0 - cy0) * Lp.s + Lp.oy + FX_Y * 0.5;
+            const x = cx0 + (x0 - cx0) * LpS + LpOx + FX_X * 0.5, y = cy0 + (y0 - cy0) * LpS + LpOy + FX_Y * 0.5;
             let c = RC[(clamp(v, 0, 0.999) * 1024) | 0];
             if (reach < 0.98 && p.grain[o] > reach) c = SCR[(p.grain[o] * 977 + step) % SCR.length | 0];
             glyph(c, v, x, y);
@@ -244,7 +251,7 @@
         if (c === 0 || v < 0.03) continue;
         // los caracteres que aún no han llegado se "mezclan" con símbolos de la rampa (scramble)
         if (FX_F < 0.85 && ((i * 9301 + step * 49297) % 233) / 233 < 1 - FX_F) c = SCR[((i * 2654435761 + step * 40503) >>> 8) % SCR.length];
-        const x = cx0 + (x0 - cx0) * Lst.s + Lst.ox + FX_X, y = cy0 + (y0 - cy0) * Lst.s + Lst.oy + FX_Y;
+        const x = cx0 + (x0 - cx0) * LstS + LstOx + FX_X, y = cy0 + (y0 - cy0) * LstS + LstOy + FX_Y;
         glyph(c, v, x, y);
       }
 
@@ -253,13 +260,13 @@
         for (let k = 0; k < figOut.n; k++) {
           const id = figOut.idx[k], cc = id % C, rr = (id / C) | 0;
           const x0 = ox + cc * cw, y0 = oy + rr * ch;
-          const x = cx0 + (x0 - cx0) * Lst.s + Lst.ox, y = cy0 + (y0 - cy0) * Lst.s + Lst.oy;
+          const x = cx0 + (x0 - cx0) * LstS + LstOx, y = cy0 + (y0 - cy0) * LstS + LstOy;
           glyph(figOut.chr[k], figOut.val[k] * fa * master, x, y);
         }
       }
 
       // 8) estrellas de primer plano
-      PT.draw({ glyph }, ctx, P, S, sc, t, 1, -px * 6, -py * 4);
+      PT.draw(glyphRenderer, ctx, P, S, sc, t, 1, -px * 6, -py * 4);
 
       // 9) destellos ocasionales
       ctx.globalCompositeOperation = 'lighter';
@@ -276,8 +283,8 @@
 
       // 10) luz de la puerta (gradiente aditivo)
       if (glow > 0.002) {
-        const dx = cx0 + (ox + sc.Wp / 2 + sc.door.u * sc.Hp - cx0) * Lst.s + Lst.ox;
-        const dy = cy0 + (oy + sc.Hp / 2 - sc.door.v * sc.Hp - cy0) * Lst.s + Lst.oy;
+        const dx = cx0 + (ox + sc.Wp / 2 + sc.door.u * sc.Hp - cx0) * LstS + LstOx;
+        const dy = cy0 + (oy + sc.Hp / 2 - sc.door.v * sc.Hp - cy0) * LstS + LstOy;
         const rad = sc.Hp * (0.30 + 0.18 * fl);
         const g = ctx.createRadialGradient(dx, dy, 0, dx, dy, rad);
         const a = (0.16 + 0.22 * fl) * flick * glow * master;
@@ -289,7 +296,7 @@
       ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
 
       // 11) título formado por caracteres (solo durante la introducción)
-      if (titleObjs) PT.drawTitle({ glyph }, ctx, titleObjs, S, sc, t);
+      if (titleObjs) PT.drawTitle(glyphRenderer, ctx, titleObjs, S, sc, t);
 
       // 12) bloom barato: copia reducida reescalada con suavizado
       if (INF.quality.bloom) {

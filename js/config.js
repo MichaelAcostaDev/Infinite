@@ -27,14 +27,14 @@
     k: 0.64, yaw: -0.44, pitch: -0.08, lens: 0.95,
   };
 
-  // calidad adaptativa: reduce composición y rejilla gradualmente en equipos lentos
+  // calidad adaptativa: reduce efectos y resolución, sin cambiar la densidad de la rejilla
   INF.quality = {
     level: 0, bloom: true, fieldStep: 1, rows: 74,
     set(l) {
       this.level = l;
       this.bloom = l < 1;
-      this.fieldStep = l >= 4 ? 2.2 : l >= 2 ? 1.6 : 1;
-      this.rows = l >= 5 ? 36 : l >= 4 ? 44 : l >= 3 ? 56 : 74;
+      this.fieldStep = l >= 2 ? 1.6 : 1;
+      this.rows = 74;
     },
   };
 

@@ -15,6 +15,7 @@
 
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const figureCaps = new Float64Array(40);
 
   // tipos de celda de la capa de arquitectura
   const K = { RAMP: 0, RISER: 1, SIDE: 2, STRATA: 3, RIM: 4, CORE: 5, RING: 6, WALL: 7 };
@@ -102,7 +103,13 @@
       p.box = { c0, c1, r0, r1, w: Math.max(0, c1 - c0), h: Math.max(0, r1 - r0) };
       p.val = new Float32Array(p.box.w * p.box.h);
       p.grain = new Float32Array(p.box.w * p.box.h);
+      p.radial = new Float64Array(p.box.w * p.box.h);
       for (let j = 0; j < p.grain.length; j++) p.grain[j] = hash2(j % 97, i * 31 + ((j / 97) | 0), 33);
+      for (let j = 0; j < p.box.h; j++) for (let c = 0; c < p.box.w; c++) {
+        const x = (c0 + c) * cw - (p.u * Hp + Wp / 2);
+        const y = (r0 + j) * chh - (Hp / 2 - p.v * Hp);
+        p.radial[j * p.box.w + c] = Math.hypot(x, y) / (p.R * Hp * 1.15);
+      }
       p.index = i;
       return p;
     });
@@ -326,18 +333,23 @@
     if (h < 8) return;
     const phi = Math.PI * q;
     const bob = 0.012 * Math.abs(Math.sin(phi));
-    const caps = [];
-    caps.push([0, 0.915 + bob, 0, 0.915 + bob, 0.058]);
-    caps.push([0, 0.835 + bob, 0, 0.565 + bob, 0.072]);
+    figureCaps[0] = 0; figureCaps[1] = 0.915 + bob; figureCaps[2] = 0; figureCaps[3] = 0.915 + bob; figureCaps[4] = 0.058;
+    figureCaps[5] = 0; figureCaps[6] = 0.835 + bob; figureCaps[7] = 0; figureCaps[8] = 0.565 + bob; figureCaps[9] = 0.072;
+    let capCount = 2;
     for (const sgn of [-1, 1]) {
       const ps = phi + (sgn > 0 ? 0 : Math.PI);
       const lift = Math.max(0, Math.sin(ps + 1.2));
       const fx = sgn * 0.045 + 0.045 * Math.sin(ps), fy = 0.02 + 0.11 * lift;
       const hx = sgn * 0.035, hy = 0.55 + bob;
       const kx = (hx + fx) / 2 + sgn * 0.01, ky = (hy + fy) / 2 + 0.03 * lift;
-      caps.push([hx, hy, kx, ky, 0.042]);
-      caps.push([kx, ky, fx, fy, 0.036]);
-      caps.push([sgn * 0.085, 0.80 + bob, sgn * 0.105 - 0.035 * Math.sin(ps) * 0.6, 0.56 + 0.03 * Math.cos(ps), 0.030]);
+      let o = capCount++ * 5;
+      figureCaps[o] = hx; figureCaps[o + 1] = hy; figureCaps[o + 2] = kx; figureCaps[o + 3] = ky; figureCaps[o + 4] = 0.042;
+      o = capCount++ * 5;
+      figureCaps[o] = kx; figureCaps[o + 1] = ky; figureCaps[o + 2] = fx; figureCaps[o + 3] = fy; figureCaps[o + 4] = 0.036;
+      o = capCount++ * 5;
+      figureCaps[o] = sgn * 0.085; figureCaps[o + 1] = 0.80 + bob;
+      figureCaps[o + 2] = sgn * 0.105 - 0.035 * Math.sin(ps) * 0.6;
+      figureCaps[o + 3] = 0.56 + 0.03 * Math.cos(ps); figureCaps[o + 4] = 0.030;
     }
     const half = 0.32 * h;
     const c0 = Math.max(0, Math.floor((X0 - half) / cw)), c1 = Math.min(C, Math.floor((X0 + half) / cw) + 2);
@@ -346,11 +358,12 @@
     for (let rr = r0; rr < r1; rr++) for (let cc = c0; cc < c1; cc++) {
       const px = ((cc + 0.5) * cw - X0) / h, py = (Y0 - (rr + 0.5) * ch) / h;
       let sd = 9;
-      for (let i = 0; i < caps.length; i++) {
-        const a = caps[i];
-        const pax = px - a[0], pay = py - a[1], bax = a[2] - a[0], bay = a[3] - a[1];
+      for (let i = 0; i < capCount; i++) {
+        const o = i * 5;
+        const pax = px - figureCaps[o], pay = py - figureCaps[o + 1];
+        const bax = figureCaps[o + 2] - figureCaps[o], bay = figureCaps[o + 3] - figureCaps[o + 1];
         const hh = clamp((pax * bax + pay * bay) / Math.max(bax * bax + bay * bay, 1e-6), 0, 1);
-        const dist = Math.hypot(pax - bax * hh, pay - bay * hh) - a[4];
+        const dist = Math.hypot(pax - bax * hh, pay - bay * hh) - figureCaps[o + 4];
         if (dist < sd) sd = dist;
       }
       const sdp = sd * h;
